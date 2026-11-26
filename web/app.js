@@ -203,6 +203,8 @@ class InventarioApp {
         metricInv.className = `metric-value ${this.dadosRisco.invertivel ? "text-success" : "text-danger"}`;
         document.getElementById("metric-det-sub").textContent = `det(I - A) = ${Number(this.dadosRisco.determinante).toFixed(4)}`;
         document.getElementById("metric-total-cves").textContent = `${(this.dadosRisco.vulnerabilidades_cves || []).length} CVEs`;
+      } else {
+        this.tratarFalhaAnaliseRisco();
       }
 
       this.renderizarTabelaInventario();
@@ -211,6 +213,30 @@ class InventarioApp {
       console.error(err);
       this.mostrarToast("Erro ao carregar dados do sistema.", "error");
     }
+  }
+
+  tratarFalhaAnaliseRisco() {
+    const metricInv = document.getElementById("metric-invertivel");
+    const metricDet = document.getElementById("metric-det-sub");
+    const temEquipamentos = (this.dadosRisco.equipamentos_ids || []).length > 0;
+
+    if (!temEquipamentos) {
+      // Inventário vazio: não há sistema linear a resolver (não é erro de invertibilidade).
+      metricInv.textContent = "--";
+      metricInv.className = "metric-value";
+      metricDet.textContent = "det(I - A) = --";
+      return;
+    }
+
+    // Há equipamentos, mas o sistema (I - A)x = b não pôde ser resolvido: avisar o usuário.
+    metricInv.textContent = "Não ❌";
+    metricInv.className = "metric-value text-danger";
+    const det = Number(this.dadosRisco.determinante);
+    metricDet.textContent = Number.isFinite(det) ? `det(I - A) = ${det.toExponential(2)}` : "det(I - A) = --";
+    this.mostrarToast(
+      `⚠️ ${this.dadosRisco.mensagem || "A matriz (I - A) não é invertível."} Revise as dependências entre equipamentos.`,
+      "error"
+    );
   }
 
   renderizarTabelaInventario() {
@@ -914,7 +940,13 @@ class InventarioApp {
 
   abrirModalMatrizes() {
     if (!this.dadosRisco || !this.dadosRisco.sucesso) {
-      this.mostrarToast("Nenhum dado matemático disponível no momento.", "info");
+      const falhaComEquipamentos = this.dadosRisco && (this.dadosRisco.equipamentos_ids || []).length > 0;
+      this.mostrarToast(
+        falhaComEquipamentos && this.dadosRisco.mensagem
+          ? this.dadosRisco.mensagem
+          : "Nenhum dado matemático disponível no momento.",
+        falhaComEquipamentos ? "error" : "info"
+      );
       return;
     }
 
