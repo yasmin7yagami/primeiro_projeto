@@ -69,3 +69,42 @@ def test_tabela_detalhada_consulta_aplicacao():
     assert "risco_proprio" in item
     assert "risco_efetivo" in item
     assert item["risco_proprio"] == pytest.approx(6.0 * 0.85, 0.001)
+
+def _repo_com_dependencia_ciclica_singular():
+    # Contorna a validação de Ativo.adicionar_dependencia (que impede soma >= 1)
+    # para simular um JSON editado à mão: A = [[0, 1], [1, 0]]  =>  I - A singular.
+    repo = MemoriaAtivoRepository()
+    e1 = Servidor(1, "srv-a", "Admin", "DC", vulnerabilidades=["CVE-2023-1111"])
+    e2 = Servidor(2, "srv-b", "Admin", "DC", vulnerabilidades=["CVE-2023-1111"])
+    e1._dependencias = {2: 1.0}
+    e2._dependencias = {1: 1.0}
+    repo.salvar(e1)
+    repo.salvar(e2)
+    return repo
+
+def test_matriz_nao_invertivel_gera_aviso_e_nao_resolve():
+    service = RiscoLinearService(repositorio=_repo_com_dependencia_ciclica_singular())
+    res = service.calcular_risco(severidades_cve={"CVE-2023-1111": 10.0})
+
+    assert res.sucesso is False
+    assert res.invertivel is False
+    assert abs(res.determinante) < 1e-9
+    assert res.vetor_x == []
+    mensagem = res.mensagem.lower()
+    assert "invert" in mensagem or "singular" in mensagem
+
+def test_resultado_nao_invertivel_serializa_json_valido():
+    import json
+    service = RiscoLinearService(repositorio=_repo_com_dependencia_ciclica_singular())
+    res = service.calcular_risco(severidades_cve={"CVE-2023-1111": 10.0})
+
+    # allow_nan=False: falha se houver NaN/Infinity (inválidos em JSON e rejeitados por response.json()).
+    texto = json.dumps(res.to_dict(), allow_nan=False)
+    assert json.loads(texto)["invertivel"] is False
+
+def test_adicionar_dependencia_rejeita_soma_maior_ou_igual_a_um():
+    e1 = Servidor(1, "srv-a", "Admin", "DC")
+    assert e1.adicionar_dependencia(2, 0.6) is True
+    assert e1.adicionar_dependencia(3, 0.4) is False  # soma = 1.0 violaria a dominância diagonal
+    assert e1.adicionar_dependencia(1, 0.1) is False  # A_ii deve ser 0
+
