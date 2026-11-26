@@ -36,8 +36,12 @@ class ResultadoAnaliseRisco:
             "sucesso": self.sucesso,
             "mensagem": self.mensagem,
             "invertivel": self.invertivel,
-            "determinante": round(self.determinante, 6),
-            "numero_condicao": round(self.numero_condicao, 4) if self.numero_condicao else None,
+            "determinante": round(self.determinante, 6) if math.isfinite(self.determinante) else None,
+            "numero_condicao": (
+                round(self.numero_condicao, 4)
+                if self.numero_condicao and math.isfinite(self.numero_condicao)
+                else None
+            ),
             "equipamentos_ids": self.equipamentos_ids,
             "equipamentos_hostnames": self.equipamentos_hostnames,
             "vulnerabilidades_cves": self.vulnerabilidades_cves,
