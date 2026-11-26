@@ -138,8 +138,9 @@ primeiro_projeto/
 ├── utils.py                  # Sanitização e validações
 ├── base_ativos.json          # Seed inicial da persistência em Array JSON
 ├── compose.yaml              # Projeto Compose padronizado (trab02_2026_2_12621cbs218)
-├── Dockerfile                # Imagem Docker não-root com healthcheck
-├── requirements.txt          # Dependências mínimas de produção e testes
+├── Dockerfile                # Imagem Docker não-root com healthcheck em Python
+├── requirements.txt          # Dependências mínimas de produção
+├── requirements-dev.txt      # Dependências de testes automatizados (Pytest)
 │
 ├── data/                     # Diretório de persistência montado no volume Docker
 │   ├── base_ativos.json      # Base de dados ativa
@@ -173,6 +174,7 @@ primeiro_projeto/
     ├── test_repository.py    # Testes de persistência em lista JSON
     ├── test_analise_risco.py # Validação do modelo linear e invertibilidade
     ├── test_service.py       # Testes de serviços
+    ├── test_cve_service.py   # Testes de consulta NVD, fallback CVSS e TTL de cache
     ├── test_security_and_validations.py # Validações, autenticação, path traversal, rate-limit, API de risco
     └── test_strategies.py   # Testes do padrão Strategy
 ```

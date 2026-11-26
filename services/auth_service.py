@@ -14,8 +14,25 @@ PBKDF2_ITERATIONS = 600_000
 LEGACY_PBKDF2_ITERATIONS = 100_000
 ROLES_VALIDOS = {"admin", "user"}
 SESSION_TTL_PADRAO = int(os.environ.get("SESSION_TTL_SECONDS", 28800))
+_DUMMY_TIMING_HASH = (
+    f"pbkdf2_sha256${PBKDF2_ITERATIONS}$"
+    "00000000000000000000000000000000$"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+)
 
 _AUTH_LOCK = threading.RLock()
+_USUARIOS_CACHE_META: Optional[Tuple[str, int, int]] = None
+_USUARIOS_CACHE_DADOS: Optional[Dict[str, Any]] = None
+
+
+def _invalidar_cache_usuarios() -> None:
+    global _USUARIOS_CACHE_META, _USUARIOS_CACHE_DADOS
+    _USUARIOS_CACHE_META = None
+    _USUARIOS_CACHE_DADOS = None
+
+
+def _copiar_usuarios(usuarios: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: dict(v) if isinstance(v, dict) else v for k, v in usuarios.items()}
 
 
 def gerar_hash_senha(senha: str, salt: Optional[str] = None, iteracoes: int = PBKDF2_ITERATIONS) -> str:
@@ -82,6 +99,7 @@ def _salvar_arquivo_usuarios(usuarios: Dict[str, Any]) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(arquivo_temp, NOME_ARQUIVO_USUARIOS)
+        _invalidar_cache_usuarios()
     except Exception:
         if arquivo_temp and os.path.exists(arquivo_temp):
             try:
@@ -94,7 +112,13 @@ def _salvar_arquivo_usuarios(usuarios: Dict[str, Any]) -> None:
 def _obter_senha_inicial_admin() -> str:
     senha_env = os.environ.get("ADMIN_INITIAL_PASSWORD", "").strip()
     if senha_env:
-        return senha_env
+        valida, erro = validar_senha_forte(senha_env)
+        if valida:
+            return senha_env
+        logging.warning(
+            "⚠️ ADMIN_INITIAL_PASSWORD rejeitada por ser fraca (%s). Gerando senha aleatória forte.",
+            erro,
+        )
     senha_gerada = f"Adm{secrets.token_urlsafe(10)}9"
     logging.warning(
         "🔐 Arquivo de usuários não encontrado. Conta inicial 'admin' criada com senha gerada: %s "
@@ -105,8 +129,14 @@ def _obter_senha_inicial_admin() -> str:
 
 
 def carregar_usuarios() -> Dict[str, Any]:
+    global _USUARIOS_CACHE_META, _USUARIOS_CACHE_DADOS
     with _AUTH_LOCK:
         try:
+            st = os.stat(NOME_ARQUIVO_USUARIOS)
+            meta_atual = (os.path.abspath(NOME_ARQUIVO_USUARIOS), st.st_mtime_ns, st.st_size)
+            if _USUARIOS_CACHE_META == meta_atual and _USUARIOS_CACHE_DADOS is not None:
+                return _copiar_usuarios(_USUARIOS_CACHE_DADOS)
+
             with open(NOME_ARQUIVO_USUARIOS, "r", encoding="utf-8-sig") as f:
                 usuarios = json.load(f)
                 if not isinstance(usuarios, dict):
@@ -114,7 +144,11 @@ def carregar_usuarios() -> Dict[str, Any]:
                 if "admin" in usuarios and usuarios["admin"].get("role") != "admin":
                     usuarios["admin"]["role"] = "admin"
                     _salvar_arquivo_usuarios(usuarios)
-                return usuarios
+                    st = os.stat(NOME_ARQUIVO_USUARIOS)
+                    meta_atual = (os.path.abspath(NOME_ARQUIVO_USUARIOS), st.st_mtime_ns, st.st_size)
+                _USUARIOS_CACHE_META = meta_atual
+                _USUARIOS_CACHE_DADOS = _copiar_usuarios(usuarios)
+                return _copiar_usuarios(usuarios)
         except (FileNotFoundError, json.JSONDecodeError):
             usuarios_iniciais = {
                 "admin": {
@@ -124,7 +158,7 @@ def carregar_usuarios() -> Dict[str, Any]:
                 }
             }
             _salvar_arquivo_usuarios(usuarios_iniciais)
-            return usuarios_iniciais
+            return _copiar_usuarios(usuarios_iniciais)
 
 
 def salvar_usuario(usuario: str, senha: str, nome: str, role: str = "user") -> Tuple[bool, str]:
@@ -230,7 +264,12 @@ def autenticar_usuario(usuario: str, senha: str) -> Tuple[bool, Any]:
     with _AUTH_LOCK:
         usuarios = carregar_usuarios()
         dados = usuarios.get(login_norm)
-        if dados and verificar_senha(senha, dados.get("hash", "")):
+        if not dados:
+            # Mitiga timing attack executando o mesmo custo PBKDF2 de um usuário existente
+            verificar_senha(senha, _DUMMY_TIMING_HASH)
+            return False, "Usuário ou senha incorretos!"
+
+        if verificar_senha(senha, dados.get("hash", "")):
             if _hash_e_legado(dados.get("hash", "")):
                 dados["hash"] = gerar_hash_senha(senha)
                 _salvar_arquivo_usuarios(usuarios)
@@ -298,6 +337,23 @@ class SessionManager:
         with self._lock:
             self._sessoes.pop(token, None)
 
+    def rotacionar_sessao(self, token_atual: Optional[str]) -> Optional[str]:
+        if not token_atual or not isinstance(token_atual, str):
+            return None
+        with self._lock:
+            sessao_antiga = self._sessoes.pop(token_atual, None)
+            if not sessao_antiga or sessao_antiga["expira_em"] <= time.time():
+                return None
+            novo_token = secrets.token_urlsafe(32)
+            self._sessoes[novo_token] = {
+                "login_id": sessao_antiga["login_id"],
+                "nome": sessao_antiga["nome"],
+                "role": sessao_antiga["role"],
+                "criada_em": time.time(),
+                "expira_em": time.time() + self._ttl,
+            }
+            return novo_token
+
     def invalidar_sessoes_usuario(
         self, login_id: str, manter_token: Optional[str] = None
     ) -> None:
@@ -321,22 +377,43 @@ class LoginRateLimiter:
         self,
         max_tentativas_conta: int = 5,
         max_tentativas_ip: int = 15,
+        max_tentativas_conta_global: int = 15,
         janela_segundos: int = 300,
+        max_chaves: int = 5000,
     ):
         self._lock = threading.RLock()
         self._max_conta = max_tentativas_conta
         self._max_ip = max_tentativas_ip
+        self._max_conta_global = max_tentativas_conta_global
         self._janela = janela_segundos
+        self._max_chaves = max_chaves
         self._falhas_conta: Dict[Tuple[str, str], List[float]] = {}
         self._falhas_ip: Dict[str, List[float]] = {}
+        self._falhas_global: Dict[str, List[float]] = {}
 
     def _podar(self, registros: List[float], agora: float) -> List[float]:
         limite = agora - self._janela
         return [ts for ts in registros if ts > limite]
 
+    def _podar_mapa(self, mapa: Dict[Any, List[float]], agora: float) -> None:
+        if len(mapa) < self._max_chaves:
+            return
+        chaves_remover = []
+        for k, vals in mapa.items():
+            filtrados = self._podar(vals, agora)
+            if filtrados:
+                mapa[k] = filtrados
+            else:
+                chaves_remover.append(k)
+        for k in chaves_remover:
+            mapa.pop(k, None)
+        while len(mapa) >= self._max_chaves:
+            mapa.pop(next(iter(mapa)))
+
     def esta_bloqueado(self, ip: str, usuario: str) -> Tuple[bool, int]:
         agora = time.time()
-        chave = (ip, str(usuario or "").strip().lower())
+        user_norm = str(usuario or "").strip().lower()
+        chave = (ip, user_norm)
         with self._lock:
             lista_conta = self._podar(self._falhas_conta.get(chave, []), agora)
             if lista_conta:
@@ -350,30 +427,50 @@ class LoginRateLimiter:
             else:
                 self._falhas_ip.pop(ip, None)
 
+            lista_global = self._podar(self._falhas_global.get(user_norm, []), agora) if user_norm else []
+            if user_norm:
+                if lista_global:
+                    self._falhas_global[user_norm] = lista_global
+                else:
+                    self._falhas_global.pop(user_norm, None)
+
             if len(lista_conta) >= self._max_conta:
                 restante = max(1, int(self._janela - (agora - lista_conta[0])))
                 return True, restante
             if len(lista_ip) >= self._max_ip:
                 restante = max(1, int(self._janela - (agora - lista_ip[0])))
                 return True, restante
+            if user_norm and len(lista_global) >= self._max_conta_global:
+                restante = max(1, int(self._janela - (agora - lista_global[0])))
+                return True, restante
             return False, 0
 
     def registrar_falha(self, ip: str, usuario: str) -> None:
         agora = time.time()
-        chave = (ip, str(usuario or "").strip().lower())
+        user_norm = str(usuario or "").strip().lower()
+        chave = (ip, user_norm)
         with self._lock:
+            self._podar_mapa(self._falhas_conta, agora)
+            self._podar_mapa(self._falhas_ip, agora)
+            self._podar_mapa(self._falhas_global, agora)
             self._falhas_conta.setdefault(chave, []).append(agora)
             self._falhas_ip.setdefault(ip, []).append(agora)
+            if user_norm:
+                self._falhas_global.setdefault(user_norm, []).append(agora)
 
     def limpar_falhas(self, ip: str, usuario: str) -> None:
-        chave = (ip, str(usuario or "").strip().lower())
+        user_norm = str(usuario or "").strip().lower()
+        chave = (ip, user_norm)
         with self._lock:
             self._falhas_conta.pop(chave, None)
+            if user_norm:
+                self._falhas_global.pop(user_norm, None)
 
     def limpar_tudo(self) -> None:
         with self._lock:
             self._falhas_conta.clear()
             self._falhas_ip.clear()
+            self._falhas_global.clear()
 
 
 GERENCIADOR_SESSOES = SessionManager()

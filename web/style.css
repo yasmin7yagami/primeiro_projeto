@@ -271,6 +271,26 @@ body {
 .panel-buttons {
   display: flex;
   gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.sort-select {
+  width: auto;
+  min-width: 185px;
+  padding: 8px 10px;
+}
+
+.text-success {
+  color: var(--text-success);
+}
+
+.text-danger {
+  color: var(--danger);
+}
+
+.text-muted {
+  color: var(--text-muted);
 }
 
 .table-card {
@@ -419,6 +439,7 @@ input:focus, select:focus, textarea:focus {
 .badge-alto { background: #431407; color: #fdba74; border: 1px solid #f97316; }
 .badge-medio { background: #422006; color: #fde047; border: 1px solid #eab308; }
 .badge-baixo { background: #064e3b; color: #86efac; border: 1px solid #10b981; }
+.badge-desconhecido { background: #1e293b; color: #cbd5e1; border: 1px solid #475569; }
 
 .chips-container {
   display: flex;

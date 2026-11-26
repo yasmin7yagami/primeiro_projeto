@@ -35,11 +35,15 @@ class JsonAtivoRepository(IAtivoRepository):
                         for item in conteudo:
                             id_num = int(item.get("id_ativo", item.get("id", 0)))
                             if id_num:
-                                self._cache[id_num] = AtivoFactory.from_dict(id_num, item)
+                                self._cache[id_num] = AtivoFactory.from_dict(
+                                    id_num, item, validar_dependencias=False
+                                )
                     elif isinstance(conteudo, dict):
                         for k, v in conteudo.items():
                             id_num = int(k)
-                            self._cache[id_num] = AtivoFactory.from_dict(id_num, v)
+                            self._cache[id_num] = AtivoFactory.from_dict(
+                                id_num, v, validar_dependencias=False
+                            )
             except (json.JSONDecodeError, OSError, ValueError) as e:
                 logging.error(f"⚠️ Erro ao carregar repositório JSON: {e}")
                 self._cache = {}
@@ -96,6 +100,16 @@ class JsonAtivoRepository(IAtivoRepository):
                 del self._cache[id_num]
                 return self._salvar_arquivo()
             return False
+
+    def remover_com_limpeza(self, id_ativo: int) -> bool:
+        with self._lock:
+            id_num = int(id_ativo)
+            if id_num not in self._cache:
+                return False
+            del self._cache[id_num]
+            for outro_ativo in self._cache.values():
+                outro_ativo.remover_dependencia(id_num)
+            return self._salvar_arquivo()
 
     def existe(self, id_ativo: int) -> bool:
         with self._lock:

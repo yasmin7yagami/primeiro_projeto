@@ -35,12 +35,23 @@ class AssetService:
             if valor is None or valor == "":
                 continue
             if chave == "qtd_portas":
+                if isinstance(valor, bool):
+                    continue
                 try:
-                    limpos[chave] = int(valor)
+                    limpos[chave] = max(1, min(int(valor), 1024))
                 except (TypeError, ValueError):
                     continue
             elif chave == "suporta_colorido":
-                limpos[chave] = bool(valor)
+                if isinstance(valor, bool):
+                    limpos[chave] = valor
+                elif isinstance(valor, str):
+                    v_low = valor.strip().lower()
+                    if v_low in ("true", "1", "sim", "yes", "s", "on"):
+                        limpos[chave] = True
+                    elif v_low in ("false", "0", "nao", "não", "no", "n", "off"):
+                        limpos[chave] = False
+                elif isinstance(valor, (int, float)):
+                    limpos[chave] = bool(valor)
             else:
                 texto_limpo = sanitizar_texto(valor)
                 if texto_limpo:
@@ -193,6 +204,13 @@ class AssetService:
             if not self.repositorio.existe(res_id):
                 return False, "Ativo não encontrado!"
 
+            remover_com_limpeza = getattr(self.repositorio, "remover_com_limpeza", None)
+            if callable(remover_com_limpeza):
+                sucesso = remover_com_limpeza(res_id)
+                if not sucesso:
+                    return False, "Falha ao remover ativo do repositório."
+                return True, f"Ativo {res_id} removido com sucesso!"
+
             sucesso = self.repositorio.remover(res_id)
             if not sucesso:
                 return False, "Falha ao remover ativo do repositório."
@@ -258,6 +276,8 @@ class AssetService:
         if not valido_alvo:
             return False, f"ID de destino inválido: {id_alvo}"
 
+        if isinstance(peso, bool):
+            return False, "Peso de dependência inválido."
         try:
             peso_float = float(peso)
         except (TypeError, ValueError):
@@ -301,35 +321,53 @@ class AssetService:
         ativos = list(self.repositorio.listar_todos().values())
         return estrategia.ordenar(ativos)
 
-_servico_padrao = AssetService()
+_servico_padrao: Optional[AssetService] = None
+
+
+def _obter_servico_padrao() -> AssetService:
+    global _servico_padrao
+    if _servico_padrao is None:
+        _servico_padrao = AssetService()
+    return _servico_padrao
+
 
 def obter_base_ativos() -> Dict[int, Ativo]:
-    return _servico_padrao.obter_base_ativos()
+    return _obter_servico_padrao().obter_base_ativos()
+
 
 def obter_ativo(id_ativo: int) -> Optional[Ativo]:
-    return _servico_padrao.obter_ativo(id_ativo)
+    return _obter_servico_padrao().obter_ativo(id_ativo)
+
 
 def cadastrar_ativo(id_str, hostname, responsavel, localizacao, tipo):
-    return _servico_padrao.cadastrar_ativo(id_str, hostname, responsavel, localizacao, tipo)
+    return _obter_servico_padrao().cadastrar_ativo(id_str, hostname, responsavel, localizacao, tipo)
+
 
 def atualizar_ativo(id_str, hostname, responsavel, localizacao, tipo):
-    return _servico_padrao.atualizar_ativo(id_str, hostname, responsavel, localizacao, tipo)
+    return _obter_servico_padrao().atualizar_ativo(id_str, hostname, responsavel, localizacao, tipo)
+
 
 def deletar_ativo(id_str):
-    return _servico_padrao.deletar_ativo(id_str)
+    return _obter_servico_padrao().deletar_ativo(id_str)
+
 
 def vincular_cve_ao_ativo(id_str, cve_code):
-    return _servico_padrao.vincular_cve_ao_ativo(id_str, cve_code)
+    return _obter_servico_padrao().vincular_cve_ao_ativo(id_str, cve_code)
+
 
 def desvincular_cve_do_ativo(id_str, cve_code):
-    return _servico_padrao.desvincular_cve_do_ativo(id_str, cve_code)
+    return _obter_servico_padrao().desvincular_cve_do_ativo(id_str, cve_code)
+
 
 def salvar_dados_ativos():
-    if isinstance(_servico_padrao.repositorio, JsonAtivoRepository):
-        return _servico_padrao.repositorio._salvar_arquivo()
+    svc = _obter_servico_padrao()
+    if isinstance(svc.repositorio, JsonAtivoRepository):
+        return svc.repositorio._salvar_arquivo()
     return True
 
+
 def carregar_dados_ativos():
-    if isinstance(_servico_padrao.repositorio, JsonAtivoRepository):
-        _servico_padrao.repositorio._carregar()
-    return _servico_padrao.obter_base_ativos()
+    svc = _obter_servico_padrao()
+    if isinstance(svc.repositorio, JsonAtivoRepository):
+        svc.repositorio._carregar()
+    return svc.obter_base_ativos()

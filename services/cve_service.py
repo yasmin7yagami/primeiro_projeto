@@ -3,8 +3,11 @@ import logging
 import os
 import tempfile
 import threading
+import time
 from config import NOME_ARQUIVO_CVES
 from utils import validar_cve
+
+CACHE_NA_TTL_SEGUNDOS = 86400  # 24h para reconsultar CVEs salvas sem nota CVSS ("N/A")
 
 try:
     import requests
@@ -108,8 +111,33 @@ def traduzir_severidade(cvss_score):
             "💡 Ação Recomendada: Consultar a documentação do fornecedor do software.",
         )
 
+def _extrair_cvss_nvd(metrics):
+    if not isinstance(metrics, dict):
+        return "N/A", None
+    for chave_metrica, versao in (
+        ("cvssMetricV31", "3.1"),
+        ("cvssMetricV30", "3.0"),
+        ("cvssMetricV40", "4.0"),
+        ("cvssMetricV2", "2.0"),
+    ):
+        lista = metrics.get(chave_metrica) or []
+        for item in lista:
+            score = item.get("cvssData", {}).get("baseScore")
+            if score is not None:
+                return score, versao
+    return "N/A", None
+
+
+def _enriquecer_severidade(estrutura_cve):
+    rotulo, cor, recomendacao = traduzir_severidade(estrutura_cve.get("cvss"))
+    estrutura_cve.setdefault("severidade_label", rotulo)
+    estrutura_cve.setdefault("severidade_cor", cor)
+    estrutura_cve.setdefault("recomendacao", recomendacao)
+    return estrutura_cve
+
+
 def consultar_cve_nvd(codigo_cve):
-    codigo_limpo = codigo_cve.strip().upper()
+    codigo_limpo = str(codigo_cve or "").strip().upper()
 
     if not validar_cve(codigo_limpo):
         return {
@@ -119,8 +147,15 @@ def consultar_cve_nvd(codigo_cve):
     cves_locais = carregar_cves_locais()
     if codigo_limpo in cves_locais:
         dados_cache = cves_locais[codigo_limpo].copy()
-        dados_cache["origem"] = "local"
-        return dados_cache
+        cvss_cache = dados_cache.get("cvss")
+        cached_at = dados_cache.get("cached_at", 0)
+        sem_nota_expirada = (
+            cvss_cache in (None, "", "N/A")
+            and (time.time() - float(cached_at or 0)) > CACHE_NA_TTL_SEGUNDOS
+        )
+        if not sem_nota_expirada:
+            dados_cache["origem"] = "local"
+            return _enriquecer_severidade(dados_cache)
 
     url = f"https://services.nvd.nist.gov/rest/json/cves/2.0?cveId={codigo_limpo}"
     headers = {"User-Agent": "MeuAppPython/1.0"}
@@ -160,20 +195,18 @@ def consultar_cve_nvd(codigo_cve):
                 break
 
         metrics = cve_data.get("metrics", {})
-        cvss_data = metrics.get("cvssMetricV31", [])
-        cvss_score = (
-            cvss_data[0].get("cvssData", {}).get("baseScore", "N/A")
-            if cvss_data
-            else "N/A"
-        )
+        cvss_score, cvss_versao = _extrair_cvss_nvd(metrics)
 
         estrutura_cve = {
             "id": codigo_limpo,
             "cvss": cvss_score,
+            "cvss_versao": cvss_versao,
             "descricao_en": descricao_en,
             "descricao": descricao_en,
             "origem": "api",
+            "cached_at": int(time.time()),
         }
+        _enriquecer_severidade(estrutura_cve)
 
         guardar_cve_local(codigo_limpo, estrutura_cve)
         return estrutura_cve

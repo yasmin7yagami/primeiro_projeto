@@ -8,6 +8,12 @@ services:
     image: trab02_2026_2_12621cbs218:latest
     container_name: trab02_2026_2_12621cbs218
     restart: always
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 256m
+    cpus: "1.0"
     ports:
       - "2218:8000"
     volumes:
@@ -16,11 +22,12 @@ services:
       - PYTHONUNBUFFERED=1
       - PORT=8000
       - DATA_DIR=/app/data
+      - TRUST_PROXY=${TRUST_PROXY:-false}
       # Senha inicial do 'admin' (só vale quando data/usuarios.json ainda não existe no volume).
       # Defina no shell ou em um arquivo .env (não versionado). Vazio = senha aleatória impressa no log.
       - ADMIN_INITIAL_PASSWORD=${ADMIN_INITIAL_PASSWORD:-}
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3

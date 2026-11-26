@@ -64,6 +64,7 @@
       <button type="button" class="nav-tab" data-tab="atualizar">✏️ Gerenciar Ativos</button>
       <button type="button" class="nav-tab" data-tab="vulnerabilidades">⚠️ Vulnerabilidades & NVD</button>
       <button id="tab-btn-usuarios" type="button" class="nav-tab" data-tab="usuarios" style="display: none;">👥 Gestão de Usuários</button>
+      <button id="tab-btn-auditoria" type="button" class="nav-tab" data-tab="auditoria" style="display: none;">📋 Auditoria</button>
     </nav>
 
     
@@ -81,7 +82,7 @@
           <div class="card metric-card">
             <span class="metric-title">Equipamentos no Inventário</span>
             <span id="metric-total-ativos" class="metric-value">--</span>
-            <small class="metric-sub"></small>
+            <small class="metric-sub">Instâncias POO em Array JSON</small>
           </div>
           <div class="card metric-card">
             <span class="metric-title">Invertibilidade (I - A)</span>
@@ -102,6 +103,11 @@
             <button id="btn-limpar-filtro" type="button" class="btn btn-secondary btn-sm">Limpar</button>
           </div>
           <div class="panel-buttons">
+            <select id="ordenar-ativos" class="sort-select" aria-label="Ordenar equipamentos">
+              <option value="id">Ordenar: ID (crescente)</option>
+              <option value="hostname">Ordenar: Hostname (A–Z)</option>
+              <option value="criticidade">Ordenar: Criticidade (CVEs)</option>
+            </select>
             <button id="btn-abrir-matrizes" type="button" class="btn btn-secondary">📐 Inspecionar Matrizes (M, v, A)</button>
             <button id="btn-recalcular-risco" type="button" class="btn btn-success">Recalcular Risco ⚡</button>
           </div>
@@ -182,6 +188,13 @@
                 <label id="cad-label-dinamico-2">Função do Servidor</label>
                 <input type="text" id="cad-input-dinamico-2" placeholder="Ex: Aplicações Web e APIs">
               </div>
+              <div class="form-group col-6" id="cad-campo-colorido" style="display: none;">
+                <label for="cad-suporta-colorido">Impressão Colorida</label>
+                <select id="cad-suporta-colorido">
+                  <option value="true">Sim (Colorida)</option>
+                  <option value="false">Não (Monocromática)</option>
+                </select>
+              </div>
             </div>
 
             <div class="form-actions">
@@ -233,6 +246,24 @@
                 <div class="form-group col-6">
                   <label for="edit-localizacao">Localização</label>
                   <input type="text" id="edit-localizacao" required>
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group col-6" id="edit-campo-dinamico-1">
+                  <label id="edit-label-dinamico-1" for="edit-input-dinamico-1">Sistema Operacional</label>
+                  <input type="text" id="edit-input-dinamico-1" placeholder="Ex: Ubuntu 22.04 LTS">
+                </div>
+                <div class="form-group col-6" id="edit-campo-dinamico-2">
+                  <label id="edit-label-dinamico-2" for="edit-input-dinamico-2">Função do Servidor</label>
+                  <input type="text" id="edit-input-dinamico-2" placeholder="Ex: Aplicações Web e APIs">
+                </div>
+                <div class="form-group col-6" id="edit-campo-colorido" style="display: none;">
+                  <label for="edit-suporta-colorido">Impressão Colorida</label>
+                  <select id="edit-suporta-colorido">
+                    <option value="true">Sim (Colorida)</option>
+                    <option value="false">Não (Monocromática)</option>
+                  </select>
                 </div>
               </div>
 
@@ -370,6 +401,43 @@
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      </section>
+
+      
+      <section id="aba-auditoria" class="tab-pane">
+        <div class="card">
+          <div class="panel-header">
+            <div>
+              <h2>📋 Trilha de Auditoria de Segurança (Administrador)</h2>
+              <p class="section-desc" style="margin-bottom: 0; border-bottom: none; padding-bottom: 0;">Eventos registrados em tempo real em <code>data/auditoria.jsonl</code>.</p>
+            </div>
+            <div class="panel-buttons">
+              <select id="sel-limite-auditoria" class="sort-select" aria-label="Limite de eventos">
+                <option value="25">Últimos 25 eventos</option>
+                <option value="50" selected>Últimos 50 eventos</option>
+                <option value="100">Últimos 100 eventos</option>
+                <option value="200">Últimos 200 eventos</option>
+              </select>
+              <button id="btn-atualizar-auditoria" type="button" class="btn btn-secondary">Atualizar 🔄</button>
+            </div>
+          </div>
+
+          <div class="table-card">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Data/Hora (UTC)</th>
+                  <th>Ação</th>
+                  <th>Usuário</th>
+                  <th>IP</th>
+                  <th>Recurso</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-auditoria"></tbody>
+            </table>
           </div>
         </div>
       </section>

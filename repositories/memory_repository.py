@@ -35,6 +35,16 @@ class MemoriaAtivoRepository(IAtivoRepository):
                 return True
             return False
 
+    def remover_com_limpeza(self, id_ativo: int) -> bool:
+        with self._lock:
+            id_num = int(id_ativo)
+            if id_num not in self._dados:
+                return False
+            del self._dados[id_num]
+            for outro_ativo in self._dados.values():
+                outro_ativo.remover_dependencia(id_num)
+            return True
+
     def existe(self, id_ativo: int) -> bool:
         with self._lock:
             return int(id_ativo) in self._dados

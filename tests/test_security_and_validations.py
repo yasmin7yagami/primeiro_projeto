@@ -447,3 +447,146 @@ def test_http_risco_matrizes_cvss_real_remocao_cve_e_auditoria(servidor_teste):
     st_aud_forb, _, _, _ = _request(porta, "GET", "/api/auditoria", headers={"Cookie": cookie_user})
     assert st_aud_forb == 403
 
+
+def test_validacao_id_unicode_e_senha_inicial_fraca(ambiente_auth_temp, monkeypatch):
+    from utils import validar_id
+
+    ok_uni, _ = validar_id("²")
+    assert ok_uni is False
+    ok_bool, _ = validar_id(True)
+    assert ok_bool is False
+
+    monkeypatch.setenv("ADMIN_INITIAL_PASSWORD", "123")
+    if ambiente_auth_temp.exists():
+        ambiente_auth_temp.unlink()
+    auth_service._invalidar_cache_usuarios()
+
+    usuarios = auth_service.carregar_usuarios()
+    assert auth_service.verificar_senha("123", usuarios["admin"]["hash"]) is False
+
+
+def test_rate_limiter_bloqueio_global_multiplos_ips():
+    limiter = auth_service.LoginRateLimiter(
+        max_tentativas_conta=5,
+        max_tentativas_ip=15,
+        max_tentativas_conta_global=6,
+        janela_segundos=300,
+    )
+    for i in range(6):
+        limiter.registrar_falha(f"10.0.0.{i + 1}", "admin")
+    bloqueado, seg = limiter.esta_bloqueado("10.0.0.99", "admin")
+    assert bloqueado is True
+    assert seg >= 1
+
+
+def test_http_put_subclasses_ordenacao_e_rotacao_sessao_troca_senha(servidor_teste):
+    porta = servidor_teste
+
+    st_l, _, _, cookies = _request(
+        porta, "POST", "/api/login", {"usuario": "admin", "senha": "AdminSegura123"}
+    )
+    assert st_l == 200
+    cookie_antigo = _extrair_cookie_sid(cookies)
+
+    # Cadastra 2 ativos para testar ordenação e edição de subclasses
+    _request(
+        porta,
+        "POST",
+        "/api/ativos",
+        {
+            "id_ativo": 20,
+            "hostname": "zeta-sw",
+            "responsavel": "Rede",
+            "localizacao": "Rack-2",
+            "tipo": "Roteadores/Switches",
+            "qtd_portas": 48,
+            "camada": "L3",
+        },
+        headers={"Cookie": cookie_antigo},
+    )
+    _request(
+        porta,
+        "POST",
+        "/api/ativos",
+        {
+            "id_ativo": 10,
+            "hostname": "alpha-imp",
+            "responsavel": "RH",
+            "localizacao": "Sala-1",
+            "tipo": "Impressoras",
+            "tipo_impressao": "Laser",
+            "suporta_colorido": "false",
+        },
+        headers={"Cookie": cookie_antigo},
+    )
+    _request(
+        porta,
+        "POST",
+        "/api/ativos/20/cves",
+        {"cve": "CVE-2021-44228"},
+        headers={"Cookie": cookie_antigo},
+    )
+
+    # PUT deve fazer clamp de qtd_portas e interpretar suporta_colorido="false" corretamente
+    st_put_sw, dados_put_sw, _, _ = _request(
+        porta,
+        "PUT",
+        "/api/ativos/20",
+        {
+            "hostname": "zeta-sw",
+            "responsavel": "Rede",
+            "localizacao": "Rack-2",
+            "tipo": "Roteadores/Switches",
+            "qtd_portas": 99999,
+            "camada": "L2/L3",
+        },
+        headers={"Cookie": cookie_antigo},
+    )
+    assert st_put_sw == 200
+    assert dados_put_sw["ativo"]["qtd_portas"] == 1024
+    assert dados_put_sw["ativo"]["camada"] == "L2/L3"
+
+    st_put_imp, dados_put_imp, _, _ = _request(
+        porta,
+        "PUT",
+        "/api/ativos/10",
+        {
+            "hostname": "alpha-imp",
+            "responsavel": "RH",
+            "localizacao": "Sala-1",
+            "tipo": "Impressoras",
+            "tipo_impressao": "Térmica",
+            "suporta_colorido": "false",
+        },
+        headers={"Cookie": cookie_antigo},
+    )
+    assert st_put_imp == 200
+    assert dados_put_imp["ativo"]["suporta_colorido"] is False
+    assert dados_put_imp["ativo"]["tipo_impressao"] == "Térmica"
+
+    # Ordenação via Strategy na API
+    _, ord_host, _, _ = _request(porta, "GET", "/api/ativos?ordenar=hostname", headers={"Cookie": cookie_antigo})
+    assert [a["hostname"] for a in ord_host["ativos"]] == ["alpha-imp", "zeta-sw"]
+
+    _, ord_crit, _, _ = _request(porta, "GET", "/api/ativos?ordenar=criticidade", headers={"Cookie": cookie_antigo})
+    assert [a["id_ativo"] for a in ord_crit["ativos"]] == [20, 10]
+
+    # Alterar senha deve rotacionar o cookie sid e invalidar o token anterior
+    st_pw, dados_pw, _, cookies_pw = _request(
+        porta,
+        "POST",
+        "/api/alterar-senha",
+        {"senha_atual": "AdminSegura123", "nova_senha": "AdminNova456"},
+        headers={"Cookie": cookie_antigo},
+    )
+    assert st_pw == 200
+    assert dados_pw["sucesso"] is True
+    cookie_novo = _extrair_cookie_sid(cookies_pw)
+    assert cookie_novo.startswith("sid=")
+    assert cookie_novo != cookie_antigo
+
+    st_old, _, _, _ = _request(porta, "GET", "/api/me", headers={"Cookie": cookie_antigo})
+    assert st_old == 401
+    st_new, _, _, _ = _request(porta, "GET", "/api/me", headers={"Cookie": cookie_novo})
+    assert st_new == 200
+

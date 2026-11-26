@@ -210,16 +210,18 @@ class RiscoLinearService:
         else:
             det = self._calcular_determinante(matriz_I_A)
             invertivel = abs(det) > 1e-9
-            cond = 1.0
+            cond = 0.0
 
             if not invertivel:
                 return ResultadoAnaliseRisco(
                     sucesso=False,
                     mensagem=f"A matriz (I - A) é singular ou teoricamente nula (det={det:.6e}).",
                     equipamentos_ids=[eq.id_ativo for eq in equipamentos],
+                    equipamentos_hostnames=[eq.hostname for eq in equipamentos],
                     matriz_A=matriz_A,
                     matriz_I_A=matriz_I_A,
                     determinante=det,
+                    numero_condicao=cond,
                     invertivel=False,
                 )
 
@@ -229,6 +231,10 @@ class RiscoLinearService:
                 return ResultadoAnaliseRisco(
                     sucesso=False,
                     mensagem=f"Erro ao resolver o sistema linear: {e}",
+                    equipamentos_ids=[eq.id_ativo for eq in equipamentos],
+                    equipamentos_hostnames=[eq.hostname for eq in equipamentos],
+                    matriz_A=matriz_A,
+                    matriz_I_A=matriz_I_A,
                     determinante=det,
                     invertivel=False,
                 )
@@ -265,12 +271,16 @@ class RiscoLinearService:
             tabela_detalhada=tabela,
         )
 
-_servico_risco_padrao = RiscoLinearService()
+_servico_risco_padrao: Optional[RiscoLinearService] = None
+
 
 def calcular_risco_linear(
     severidades_cve: Optional[Dict[str, float]] = None,
     aplicar_polimorfismo: bool = True,
 ) -> ResultadoAnaliseRisco:
+    global _servico_risco_padrao
+    if _servico_risco_padrao is None:
+        _servico_risco_padrao = RiscoLinearService()
     return _servico_risco_padrao.calcular_risco(
         severidades_cve=severidades_cve,
         aplicar_polimorfismo=aplicar_polimorfismo,

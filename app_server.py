@@ -33,6 +33,11 @@ from services.auth_service import (
 )
 from services.cve_service import consultar_cve_nvd, obter_mapa_severidades_locais
 from services.risco_service import RiscoLinearService
+from strategies import (
+    OrdenacaoPorCriticidadeStrategy,
+    OrdenacaoPorHostnameStrategy,
+    OrdenacaoPorIdStrategy,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -45,8 +50,27 @@ PORTA = int(os.environ.get("PORT", 8000))
 PASTA_WEB = os.path.realpath(os.path.join(DIRETORIO_ATUAL, "web"))
 HORA_INICIO = time.time()
 MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MB
+MAX_CONCURRENT_REQUESTS = int(os.environ.get("MAX_CONCURRENT_REQUESTS", 64))
+REQUEST_TIMEOUT_SECONDS = int(os.environ.get("REQUEST_TIMEOUT_SECONDS", 15))
 ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "").strip()
 HTTPS_ENABLED = os.environ.get("HTTPS_ENABLED", "").strip().lower() in ("1", "true", "yes")
+TRUST_PROXY = os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes")
+MIME_TYPES_EXPLICITOS = {
+    ".html": "text/html",
+    ".css": "text/css",
+    ".js": "application/javascript",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+}
+ESTRATEGIAS_ORDENACAO = {
+    "id": OrdenacaoPorIdStrategy,
+    "hostname": OrdenacaoPorHostnameStrategy,
+    "criticidade": OrdenacaoPorCriticidadeStrategy,
+}
 EXTENSOES_ESTATICAS_PERMITIDAS = {
     ".html",
     ".css",
@@ -78,43 +102,53 @@ class DaemonMonitorThread(threading.Thread):
     def __init__(self, intervalo_segundos: int = 60):
         super().__init__(daemon=True, name="Monitor24hThread")
         self.intervalo = intervalo_segundos
-        self.ativo = True
+        self._stop_event = threading.Event()
 
     def run(self):
         logging.info("🚀 Monitor 24 Horas ativado: auditoria contínua de integridade iniciada.")
-        while self.ativo:
+        while not self._stop_event.is_set():
             try:
                 uptime_minutos = int((time.time() - HORA_INICIO) / 60)
                 severidades = obter_mapa_severidades_locais()
                 resultado = SERVICO_RISCO.calcular_risco(severidades_cve=severidades)
                 total_ativos = len(REPO.listar_todos())
-                logging.info(
+                log_fn = logging.info if resultado.invertivel or total_ativos == 0 else logging.warning
+                log_fn(
                     f"💓 Heartbeat 24h | Uptime: {uptime_minutos} min | Ativos: {total_ativos} | "
                     f"Invertível: {resultado.invertivel} | Det(I-A): {resultado.determinante:.4f}"
                 )
             except Exception as e:
                 logging.error(f"⚠️ Erro no ciclo de monitoramento daemon: {e}")
-            time.sleep(self.intervalo)
+            self._stop_event.wait(self.intervalo)
 
     def parar(self):
-        self.ativo = False
+        self._stop_event.set()
 
 
 class InventarioHttpHandler(http.server.BaseHTTPRequestHandler):
 
     server_version = "InventarioServer"
     sys_version = ""
+    timeout = REQUEST_TIMEOUT_SECONDS
 
     def log_message(self, format, *args):
-        logging.info(f"HTTP {self.command} {self.path} - {args[1] if len(args) > 1 else ''}")
+        caminho_limpo = str(self.path or "").replace("\r", " ").replace("\n", " ")[:256]
+        status_limpo = str(args[1] if len(args) > 1 else "").replace("\r", " ").replace("\n", " ")[:32]
+        logging.info("HTTP %s %s - %s", self.command, caminho_limpo, status_limpo)
 
     def _obter_ip_cliente(self) -> str:
+        if TRUST_PROXY:
+            xff = self.headers.get("X-Forwarded-For", "").strip()
+            if xff:
+                return xff.split(",")[0].strip() or "unknown"
         return self.client_address[0] if self.client_address else "unknown"
 
     def _eh_https(self) -> bool:
         if HTTPS_ENABLED:
             return True
-        return self.headers.get("X-Forwarded-Proto", "").strip().lower() == "https"
+        if TRUST_PROXY:
+            return self.headers.get("X-Forwarded-Proto", "").strip().lower() == "https"
+        return False
 
     def _extrair_token(self) -> Optional[str]:
         auth_header = self.headers.get("Authorization", "").strip()
@@ -295,7 +329,9 @@ class InventarioHttpHandler(http.server.BaseHTTPRequestHandler):
             self._responder_json(404, {"erro": "Arquivo estático não encontrado."})
             return
 
-        mime_type, _ = mimetypes.guess_type(arquivo_alvo)
+        mime_type = MIME_TYPES_EXPLICITOS.get(extensao.lower())
+        if not mime_type:
+            mime_type, _ = mimetypes.guess_type(arquivo_alvo)
         if not mime_type:
             mime_type = "application/octet-stream"
 
@@ -364,8 +400,19 @@ class InventarioHttpHandler(http.server.BaseHTTPRequestHandler):
         if caminho == "/api/ativos":
             if not self._exigir_autenticacao():
                 return
-            ativos = [ativo.to_dict() for ativo in SERVICO_ATIVOS.obter_base_ativos().values()]
-            self._responder_json(200, {"sucesso": True, "total": len(ativos), "ativos": ativos})
+            criterio = params.get("ordenar", ["id"])[0].strip().lower()
+            classe_estrategia = ESTRATEGIAS_ORDENACAO.get(criterio, OrdenacaoPorIdStrategy)
+            ativos_ordenados = SERVICO_ATIVOS.ordenar_ativos(classe_estrategia())
+            ativos = [ativo.to_dict() for ativo in ativos_ordenados]
+            self._responder_json(
+                200,
+                {
+                    "sucesso": True,
+                    "ordenar": criterio if criterio in ESTRATEGIAS_ORDENACAO else "id",
+                    "total": len(ativos),
+                    "ativos": ativos,
+                },
+            )
             return
 
         if caminho == "/api/risco":
@@ -514,6 +561,13 @@ class InventarioHttpHandler(http.server.BaseHTTPRequestHandler):
             sucesso, msg = alterar_senha_usuario(
                 sessao["login_id"], senha_atual, nova_senha, token_atual=token_atual
             )
+            headers_extras = None
+            if sucesso:
+                novo_token = GERENCIADOR_SESSOES.rotacionar_sessao(token_atual)
+                if novo_token:
+                    headers_extras = [
+                        ("Set-Cookie", self._montar_cookie_sessao(novo_token, SESSION_TTL_PADRAO))
+                    ]
             registrar_evento(
                 "SENHA_ALTERADA",
                 usuario=sessao["login_id"],
@@ -521,7 +575,11 @@ class InventarioHttpHandler(http.server.BaseHTTPRequestHandler):
                 recurso=f"usuario:{sessao['login_id']}",
                 sucesso=sucesso,
             )
-            self._responder_json(200 if sucesso else 400, {"sucesso": sucesso, "mensagem": msg})
+            self._responder_json(
+                200 if sucesso else 400,
+                {"sucesso": sucesso, "mensagem": msg},
+                headers_extras=headers_extras,
+            )
             return
 
         if caminho == "/api/ativos":
@@ -816,6 +874,15 @@ class InventarioHttpHandler(http.server.BaseHTTPRequestHandler):
 class ServidorThreaded(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 32
+
+    def __init__(self, server_address, RequestHandlerClass, max_concurrent: int = MAX_CONCURRENT_REQUESTS):
+        self._semaforo = threading.BoundedSemaphore(max_concurrent)
+        super().__init__(server_address, RequestHandlerClass)
+
+    def process_request_thread(self, request, client_address):
+        with self._semaforo:
+            super().process_request_thread(request, client_address)
 
 
 def iniciar_servidor():
