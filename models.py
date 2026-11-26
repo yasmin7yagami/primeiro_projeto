@@ -1,6 +1,21 @@
+import math
 from abc import ABC, abstractmethod
 from enum import Enum
 from typing import Any, Dict, List, Optional
+
+
+def _parse_bool(valor: Any, default: bool = True) -> bool:
+    if isinstance(valor, bool):
+        return valor
+    if isinstance(valor, (int, float)):
+        return bool(valor)
+    if isinstance(valor, str):
+        v = valor.strip().lower()
+        if v in ("true", "1", "sim", "yes", "s", "y", "on"):
+            return True
+        if v in ("false", "0", "nao", "não", "no", "n", "off", ""):
+            return False
+    return default
 
 class TipoAtivo(Enum):
     SERVIDORES = "Servidores"
@@ -76,6 +91,7 @@ class Ativo(ABC):
         tipo: str,
         vulnerabilidades: Optional[List[str]] = None,
         dependencias: Optional[Dict[int, float]] = None,
+        validar_dependencias: bool = True,
     ):
         self._id_ativo = int(id_ativo)
         self._hostname = hostname.strip() if isinstance(hostname, str) else str(hostname)
@@ -88,9 +104,17 @@ class Ativo(ABC):
                 if isinstance(cve, str):
                     self.adicionar_vulnerabilidade(cve)
         self._dependencias: Dict[int, float] = {}
-        if dependencias:
+        if dependencias and isinstance(dependencias, dict):
             for k, v in dependencias.items():
-                self.adicionar_dependencia(int(k), float(v))
+                try:
+                    id_dep = int(k)
+                    peso_dep = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if validar_dependencias:
+                    self.adicionar_dependencia(id_dep, peso_dep)
+                elif math.isfinite(peso_dep):
+                    self._dependencias[id_dep] = peso_dep
 
     @property
     def id_ativo(self) -> int:
@@ -102,7 +126,7 @@ class Ativo(ABC):
 
     @hostname.setter
     def hostname(self, valor: str):
-        self._hostname = valor
+        self._hostname = valor.strip() if isinstance(valor, str) else str(valor).strip()
 
     @property
     def responsavel(self) -> str:
@@ -110,7 +134,7 @@ class Ativo(ABC):
 
     @responsavel.setter
     def responsavel(self, valor: str):
-        self._responsavel = valor
+        self._responsavel = valor.strip() if isinstance(valor, str) else str(valor).strip()
 
     @property
     def localizacao(self) -> str:
@@ -118,7 +142,7 @@ class Ativo(ABC):
 
     @localizacao.setter
     def localizacao(self, valor: str):
-        self._localizacao = valor
+        self._localizacao = valor.strip() if isinstance(valor, str) else str(valor).strip()
 
     @property
     def tipo(self) -> str:
@@ -149,12 +173,14 @@ class Ativo(ABC):
         return False
 
     def adicionar_dependencia(self, id_equipamento: int, fracao_risco: float) -> bool:
+        if isinstance(id_equipamento, bool) or isinstance(fracao_risco, bool):
+            return False
         id_eq = int(id_equipamento)
-        if id_eq == self._id_ativo:
+        if id_eq <= 0 or id_eq == self._id_ativo:
             return False
 
         peso = float(fracao_risco)
-        if not (0.0 <= peso < 1.0):
+        if not math.isfinite(peso) or not (0.0 < peso < 1.0):
             return False
 
         soma_outras = sum(v for k, v in self._dependencias.items() if k != id_eq)
@@ -205,9 +231,9 @@ class Ativo(ABC):
         if item == "tipo":
             return self._tipo
         if item == "vulnerabilidades":
-            return self._vulnerabilidades
+            return list(self._vulnerabilidades)
         if item == "dependencias":
-            return self._dependencias
+            return dict(self._dependencias)
         raise KeyError(f"Chave '{item}' inválida para Ativo")
 
     def get(self, item: str, default=None):
@@ -241,6 +267,7 @@ class Servidor(Ativo):
             tipo=TipoAtivo.SERVIDORES.value,
             vulnerabilidades=vulnerabilidades,
             dependencias=dependencias,
+            validar_dependencias=kwargs.get("validar_dependencias", True),
         )
         self.sistema_operacional = sistema_operacional
         self.funcao = funcao
@@ -282,13 +309,23 @@ class RoteadorSwitch(Ativo):
             tipo=TipoAtivo.ROTEADORES_SWITCHES.value,
             vulnerabilidades=vulnerabilidades,
             dependencias=dependencias,
+            validar_dependencias=kwargs.get("validar_dependencias", True),
         )
+        self._qtd_portas = 24
+        self.qtd_portas = qtd_portas
+        self.camada = camada
+
+    @property
+    def qtd_portas(self) -> int:
+        return self._qtd_portas
+
+    @qtd_portas.setter
+    def qtd_portas(self, valor: Any):
         try:
-            portas = int(qtd_portas) if qtd_portas not in (None, "") else 24
+            portas = int(valor) if valor not in (None, "") and not isinstance(valor, bool) else 24
         except (TypeError, ValueError):
             portas = 24
-        self.qtd_portas = max(1, min(portas, 1024))
-        self.camada = camada
+        self._qtd_portas = max(1, min(portas, 1024))
 
     def exibir_detalhes(self) -> str:
         return (
@@ -327,6 +364,7 @@ class Computador(Ativo):
             tipo=TipoAtivo.COMPUTADORES.value,
             vulnerabilidades=vulnerabilidades,
             dependencias=dependencias,
+            validar_dependencias=kwargs.get("validar_dependencias", True),
         )
         self.sistema_operacional = sistema_operacional
         self.departamento = departamento
@@ -368,9 +406,19 @@ class Impressora(Ativo):
             tipo=TipoAtivo.IMPRESSORAS.value,
             vulnerabilidades=vulnerabilidades,
             dependencias=dependencias,
+            validar_dependencias=kwargs.get("validar_dependencias", True),
         )
         self.tipo_impressao = tipo_impressao
+        self._suporta_colorido = True
         self.suporta_colorido = suporta_colorido
+
+    @property
+    def suporta_colorido(self) -> bool:
+        return self._suporta_colorido
+
+    @suporta_colorido.setter
+    def suporta_colorido(self, valor: Any):
+        self._suporta_colorido = _parse_bool(valor, default=True)
 
     def exibir_detalhes(self) -> str:
         return (
@@ -428,7 +476,9 @@ class AtivoFactory:
         )
 
     @classmethod
-    def from_dict(cls, id_ativo: int, dados: Dict[str, Any]) -> Ativo:
+    def from_dict(
+        cls, id_ativo: int, dados: Dict[str, Any], validar_dependencias: bool = True
+    ) -> Ativo:
         tipo = dados.get("tipo", TipoAtivo.SERVIDORES.value)
         classe_ativo = cls.MAPA_CLASSES.get(tipo, Servidor)
         atributos_extras = {
@@ -443,6 +493,7 @@ class AtivoFactory:
                 "tipo",
                 "vulnerabilidades",
                 "dependencias",
+                "validar_dependencias",
             ]
         }
         return classe_ativo(
@@ -452,6 +503,7 @@ class AtivoFactory:
             localizacao=dados.get("localizacao", ""),
             vulnerabilidades=dados.get("vulnerabilidades", []),
             dependencias=dados.get("dependencias", {}),
+            validar_dependencias=validar_dependencias,
             **atributos_extras,
         )
 

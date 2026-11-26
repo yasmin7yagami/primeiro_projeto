@@ -5,13 +5,13 @@ def sanitizar_texto(texto, max_len: int = 200) -> str:
     if texto is None:
         return ""
     limpo = re.sub(r"[\x00-\x1f\x7f]", "", str(texto))
-    limpo = re.sub(r'[<>\'\"\\\\;]', "", limpo).strip()
+    limpo = re.sub(r'[<>"\\;]', "", limpo).strip()
     return limpo[:max_len]
 
 def validar_cve(cve_texto) -> bool:
     if not isinstance(cve_texto, str):
         return False
-    return bool(re.match(r"^CVE-\d{4}-\d{4,7}$", cve_texto.strip().upper()))
+    return bool(re.match(r"^CVE-[0-9]{4}-[0-9]{4,7}$", cve_texto.strip().upper()))
 
 def validar_hostname(hostname) -> bool:
     if not isinstance(hostname, str):
@@ -27,8 +27,10 @@ def normalizar_hostname(hostname: str) -> str:
     return str(hostname or "").strip().lower()
 
 def validar_id(id_str) -> Tuple[bool, Union[int, str]]:
+    if isinstance(id_str, bool):
+        return False, "O ID deve conter apenas números inteiros!"
     texto = str(id_str).strip() if id_str is not None else ""
-    if not texto.isdigit():
+    if not texto or not texto.isascii() or not texto.isdigit():
         return False, "O ID deve conter apenas números inteiros!"
     val = int(texto)
     if val <= 0 or val > 999999:

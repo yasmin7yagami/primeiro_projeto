@@ -47,6 +47,10 @@ $$I - A = \begin{pmatrix} 1 & -0.30 & 0 \\ 0 & 1 & 0 \\ -0.20 & 0 & 1 \end{pmatr
   * $x_3 = 0.20(15.5) = \mathbf{3.1}$
   * Vetor de Risco Efetivo: $x = [15.5, 10.0, 3.1]^T$ (cobertura em `tests/test_analise_risco.py`).
 
+> **Atenção — cenário de teste × dados de demonstração:** o cenário acima (E3 sem CVE e notas CVSS 10.0 e 8.0) é o do teste automatizado `test_cenario_resolvido_a_mao`. O seed `base_ativos.json` usado no dashboard é diferente (o roteador `103` possui `CVE-2023-38606`), e as notas CVSS vêm do cache `cves_salvas.json`/NVD — CVEs sem nota usam o valor padrão **7.5**. Por isso os números do dashboard ao vivo não coincidem com 15.5 / 10.0 / 3.1. Com o seed e sem cache: $b = [9.375,\ 9.375,\ 8.25]$ e $x = [12.1875,\ 9.375,\ 10.6875]$.
+>
+> **Matriz não invertível:** pela API a matriz $(I - A)$ é sempre invertível (soma de cada linha de $A$ < 1). Se o JSON for editado manualmente e gerar uma matriz singular, o backend não resolve o sistema, responde `sucesso: false` com a mensagem de erro e o dashboard exibe um aviso ao usuário (coberto por `test_matriz_nao_invertivel_gera_aviso_e_nao_resolve`).
+
 ---
 
 ## 🚀 Como Executar
@@ -56,6 +60,28 @@ Para construir a imagem e iniciar o serviço daemon com reinício automático:
 ```bash
 docker compose up -d --build
 ```
+
+#### 🔐 Login e senha do `admin`
+O arquivo de usuários (`data/usuarios.json`) **não é versionado**. Na primeira execução (volume vazio) a conta `admin` é criada automaticamente:
+
+* **Definindo a senha na subida** (recomendado; senha ≥ 8 caracteres com letra e número):
+  ```bash
+  # Linux / servidor
+  ADMIN_INITIAL_PASSWORD='SuaSenha123' docker compose up -d --build
+  # Windows PowerShell
+  $env:ADMIN_INITIAL_PASSWORD = "SuaSenha123"; docker compose up -d --build
+  ```
+* **Sem definir**, uma senha aleatória é gerada e impressa no log:
+  ```bash
+  docker logs trab02_2026_2_12621cbs218 2>&1 | grep "senha gerada"      # Linux
+  docker logs trab02_2026_2_12621cbs218 2>&1 | findstr "senha gerada"   # Windows
+  ```
+* **Esqueceu a senha** (sem perder os ativos): remova só o arquivo de usuários e reinicie; a variável acima (ou uma nova senha no log) volta a valer.
+  ```bash
+  docker exec trab02_2026_2_12621cbs218 rm /app/data/usuarios.json
+  docker restart trab02_2026_2_12621cbs218
+  ```
+* Se o volume já existe (`trab02_2026_2_12621cbs218_data`), a senha anterior é mantida — `ADMIN_INITIAL_PASSWORD` só vale na criação do arquivo.
 
 Acesse o Dashboard Web e as APIs em:
 * **Dashboard Web:** `http://localhost:2218/` (ou `http://10.0.99.150:2218/` no servidor da UFU)
@@ -111,14 +137,16 @@ primeiro_projeto/
 ├── models.py                 # Classes POO: Equipamento, Servidor, Roteador, etc.
 ├── utils.py                  # Sanitização e validações
 ├── base_ativos.json          # Seed inicial da persistência em Array JSON
-├── usuarios.json             # Autenticação segura com hash PBKDF2 HMAC SHA-256
 ├── compose.yaml              # Projeto Compose padronizado (trab02_2026_2_12621cbs218)
-├── Dockerfile                # Imagem Docker não-root com healthcheck
-├── requirements.txt          # Dependências mínimas de produção e testes
+├── Dockerfile                # Imagem Docker não-root com healthcheck em Python
+├── requirements.txt          # Dependências mínimas de produção
+├── requirements-dev.txt      # Dependências de testes automatizados (Pytest)
 │
 ├── data/                     # Diretório de persistência montado no volume Docker
 │   ├── base_ativos.json      # Base de dados ativa
-│   └── usuarios.json         # Base de credenciais com hash
+│   ├── usuarios.json         # (gerado em runtime, NÃO versionado) credenciais com hash PBKDF2-SHA256
+│   ├── cves_salvas.json      # (gerado em runtime) cache local de CVEs/CVSS consultadas na NVD
+│   └── auditoria.jsonl       # (gerado em runtime, NÃO versionado) trilha de auditoria
 │
 ├── repositories/             # Padrão Repository
 │   ├── base_repository.py    # Interface abstrata IAtivoRepository
@@ -128,7 +156,8 @@ primeiro_projeto/
 ├── services/                 # Regras de Negócio e Serviços
 │   ├── risco_service.py      # Álgebra Linear: M, v, b, A, (I-A)x=b
 │   ├── asset_service.py      # Gestão de inventário e validações
-│   ├── auth_service.py       # Gestão de usuários e senhas
+│   ├── auth_service.py       # Gestão de usuários, senhas, sessões e rate-limit de login
+│   ├── audit_service.py      # Trilha de auditoria (auditoria.jsonl)
 │   └── cve_service.py        # Integração e consulta de CVEs
 │
 ├── strategies/               # Padrão Strategy
@@ -145,5 +174,7 @@ primeiro_projeto/
     ├── test_repository.py    # Testes de persistência em lista JSON
     ├── test_analise_risco.py # Validação do modelo linear e invertibilidade
     ├── test_service.py       # Testes de serviços
+    ├── test_cve_service.py   # Testes de consulta NVD, fallback CVSS e TTL de cache
+    ├── test_security_and_validations.py # Validações, autenticação, path traversal, rate-limit, API de risco
     └── test_strategies.py   # Testes do padrão Strategy
 ```

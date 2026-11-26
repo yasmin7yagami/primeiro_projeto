@@ -29,6 +29,7 @@ class InventarioApp {
 
     document.getElementById("filtro-busca").addEventListener("input", () => this.filtrarTabela());
     document.getElementById("btn-limpar-filtro").addEventListener("click", () => this.limparFiltro());
+    document.getElementById("ordenar-ativos").addEventListener("change", () => this.carregarDados());
     document.getElementById("btn-abrir-matrizes").addEventListener("click", () => this.abrirModalMatrizes());
     document.getElementById("btn-recalcular-risco").addEventListener("click", () => this.carregarDados());
 
@@ -36,9 +37,13 @@ class InventarioApp {
       e.preventDefault();
       this.salvarNovoAtivo();
     });
+    document.getElementById("form-cadastrar").addEventListener("reset", () => {
+      setTimeout(() => this.atualizarCamposDinamicos("cad"), 0);
+    });
     document.getElementById("cad-tipo").addEventListener("change", () => this.atualizarCamposDinamicos("cad"));
 
     document.getElementById("sel-ativo-gerenciar").addEventListener("change", () => this.carregarDadosParaEdicao());
+    document.getElementById("edit-tipo").addEventListener("change", () => this.atualizarCamposDinamicos("edit"));
     document.getElementById("form-editar").addEventListener("submit", (e) => {
       e.preventDefault();
       this.salvarEdicaoAtivo();
@@ -53,6 +58,11 @@ class InventarioApp {
       e.preventDefault();
       this.cadastrarUsuario();
     });
+
+    const btnAuditoria = document.getElementById("btn-atualizar-auditoria");
+    if (btnAuditoria) btnAuditoria.addEventListener("click", () => this.carregarAuditoria());
+    const selLimAud = document.getElementById("sel-limite-auditoria");
+    if (selLimAud) selLimAud.addEventListener("change", () => this.carregarAuditoria());
 
     document.getElementById("btn-fechar-modal-senha").addEventListener("click", () => this.fecharModalSenha());
     document.getElementById("btn-cancelar-modal-senha").addEventListener("click", () => this.fecharModalSenha());
@@ -156,9 +166,13 @@ class InventarioApp {
     badgeRole.textContent = String(this.usuarioLogado.role || "user").toUpperCase();
     badgeRole.className = `badge ${this.usuarioLogado.role === "admin" ? "badge-success" : "badge-role"}`;
 
+    const ehAdmin = this.usuarioLogado.role === "admin";
     const tabAdmin = document.getElementById("tab-btn-usuarios");
-    tabAdmin.style.display = this.usuarioLogado.role === "admin" ? "inline-block" : "none";
+    tabAdmin.style.display = ehAdmin ? "inline-block" : "none";
+    const tabAuditoria = document.getElementById("tab-btn-auditoria");
+    if (tabAuditoria) tabAuditoria.style.display = ehAdmin ? "inline-block" : "none";
 
+    this.atualizarCamposDinamicos("cad");
     this.mudarAba("dashboard");
     this.carregarDados();
   }
@@ -175,6 +189,8 @@ class InventarioApp {
 
     if (nomeAba === "usuarios" && this.usuarioLogado && this.usuarioLogado.role === "admin") {
       this.carregarUsuarios();
+    } else if (nomeAba === "auditoria" && this.usuarioLogado && this.usuarioLogado.role === "admin") {
+      this.carregarAuditoria();
     }
   }
 
@@ -187,7 +203,9 @@ class InventarioApp {
         document.getElementById("metric-uptime").textContent = `${horas}h online`;
       }
 
-      const resAtivos = await this.apiFetch("/api/ativos");
+      const selOrdenar = document.getElementById("ordenar-ativos");
+      const criterio = selOrdenar ? selOrdenar.value : "id";
+      const resAtivos = await this.apiFetch(`/api/ativos?ordenar=${encodeURIComponent(criterio)}`);
       if (!resAtivos.ok) return;
       const dataAtivos = await resAtivos.json();
       this.ativos = dataAtivos.ativos || [];
@@ -203,6 +221,8 @@ class InventarioApp {
         metricInv.className = `metric-value ${this.dadosRisco.invertivel ? "text-success" : "text-danger"}`;
         document.getElementById("metric-det-sub").textContent = `det(I - A) = ${Number(this.dadosRisco.determinante).toFixed(4)}`;
         document.getElementById("metric-total-cves").textContent = `${(this.dadosRisco.vulnerabilidades_cves || []).length} CVEs`;
+      } else {
+        this.tratarFalhaAnaliseRisco();
       }
 
       this.renderizarTabelaInventario();
@@ -211,6 +231,35 @@ class InventarioApp {
       console.error(err);
       this.mostrarToast("Erro ao carregar dados do sistema.", "error");
     }
+  }
+
+  tratarFalhaAnaliseRisco() {
+    const metricInv = document.getElementById("metric-invertivel");
+    const metricDet = document.getElementById("metric-det-sub");
+    const metricCves = document.getElementById("metric-total-cves");
+    const temEquipamentos = (this.dadosRisco.equipamentos_ids || []).length > 0;
+
+    const cvesUnicas = new Set();
+    (this.ativos || []).forEach((a) => {
+      (a.vulnerabilidades || []).forEach((c) => cvesUnicas.add(String(c).toUpperCase()));
+    });
+    metricCves.textContent = `${cvesUnicas.size} CVEs`;
+
+    if (!temEquipamentos) {
+      metricInv.textContent = "--";
+      metricInv.className = "metric-value";
+      metricDet.textContent = "det(I - A) = --";
+      return;
+    }
+
+    metricInv.textContent = "Não ❌";
+    metricInv.className = "metric-value text-danger";
+    const det = Number(this.dadosRisco.determinante);
+    metricDet.textContent = Number.isFinite(det) ? `det(I - A) = ${det.toExponential(2)}` : "det(I - A) = --";
+    this.mostrarToast(
+      `⚠️ ${this.dadosRisco.mensagem || "A matriz (I - A) não é invertível."} Revise as dependências entre equipamentos.`,
+      "error"
+    );
   }
 
   renderizarTabelaInventario() {
@@ -240,9 +289,10 @@ class InventarioApp {
       });
     }
 
+    const riscoDisponivel = Boolean(this.dadosRisco && this.dadosRisco.sucesso);
     this.ativos.forEach((ativo) => {
       const id = ativo.id_ativo || ativo.id;
-      const risco = mapaRisco[id] || { risco_proprio: 0, risco_efetivo: 0, fator_exposicao: 1.0 };
+      const risco = riscoDisponivel ? mapaRisco[id] : null;
 
       const tr = document.createElement("tr");
 
@@ -291,17 +341,17 @@ class InventarioApp {
       tr.appendChild(tdVuls);
 
       const tdFator = document.createElement("td");
-      tdFator.textContent = `${risco.fator_exposicao}x`;
+      tdFator.textContent = risco ? `${risco.fator_exposicao}x` : "--";
       tr.appendChild(tdFator);
 
       const tdRiscoProprio = document.createElement("td");
-      tdRiscoProprio.className = "risco-proprio";
-      tdRiscoProprio.textContent = risco.risco_proprio.toFixed(2);
+      tdRiscoProprio.className = risco ? "risco-proprio" : "text-muted";
+      tdRiscoProprio.textContent = risco ? risco.risco_proprio.toFixed(2) : "N/A";
       tr.appendChild(tdRiscoProprio);
 
       const tdRiscoEfetivo = document.createElement("td");
-      tdRiscoEfetivo.className = "risco-efetivo";
-      tdRiscoEfetivo.textContent = risco.risco_efetivo.toFixed(2);
+      tdRiscoEfetivo.className = risco ? "risco-efetivo" : "text-danger";
+      tdRiscoEfetivo.textContent = risco ? risco.risco_efetivo.toFixed(2) : "N/A";
       tr.appendChild(tdRiscoEfetivo);
 
       const tdDeps = document.createElement("td");
@@ -353,33 +403,67 @@ class InventarioApp {
     if (!selectTipo || !label1 || !input1) return;
 
     const tipo = selectTipo.value;
-    const linha2 = document.getElementById(`${prefixo}-linha-dinamica-2`);
+    const campo2 = document.getElementById(`${prefixo}-campo-dinamico-2`);
     const label2 = document.getElementById(`${prefixo}-label-dinamico-2`);
     const input2 = document.getElementById(`${prefixo}-input-dinamico-2`);
+    const campoColorido = document.getElementById(`${prefixo}-campo-colorido`);
 
     if (tipo === "Servidores") {
       label1.textContent = "Sistema Operacional";
+      input1.type = "text";
       input1.placeholder = "Ex: Linux Ubuntu / Debian Server";
-      if (linha2) linha2.style.display = "flex";
+      if (campo2) campo2.style.display = "flex";
       if (label2) label2.textContent = "Função do Servidor";
       if (input2) input2.placeholder = "Ex: Servidor de Aplicação / Banco de Dados";
+      if (campoColorido) campoColorido.style.display = "none";
     } else if (tipo === "Roteadores/Switches") {
       label1.textContent = "Quantidade de Portas";
+      input1.type = "number";
+      input1.min = "1";
+      input1.max = "1024";
       input1.placeholder = "Ex: 24 ou 48";
-      if (linha2) linha2.style.display = "flex";
+      if (campo2) campo2.style.display = "flex";
       if (label2) label2.textContent = "Camada de Rede (Layer)";
       if (input2) input2.placeholder = "Ex: L2 ou L3";
+      if (campoColorido) campoColorido.style.display = "none";
     } else if (tipo === "Computadores") {
       label1.textContent = "Sistema Operacional";
+      input1.type = "text";
       input1.placeholder = "Ex: Windows 11 / Ubuntu Desktop";
-      if (linha2) linha2.style.display = "flex";
+      if (campo2) campo2.style.display = "flex";
       if (label2) label2.textContent = "Departamento";
       if (input2) input2.placeholder = "Ex: Engenharia / SOC";
+      if (campoColorido) campoColorido.style.display = "none";
     } else if (tipo === "Impressoras") {
       label1.textContent = "Tipo de Impressão";
+      input1.type = "text";
       input1.placeholder = "Ex: Laser Corporativa / Térmica";
-      if (linha2) linha2.style.display = "none";
+      if (campo2) campo2.style.display = "none";
+      if (campoColorido) campoColorido.style.display = "flex";
     }
+  }
+
+  _coletarCamposDinamicos(prefixo, tipo) {
+    const extras = {};
+    const val1 = (document.getElementById(`${prefixo}-input-dinamico-1`)?.value || "").trim();
+    const val2 = (document.getElementById(`${prefixo}-input-dinamico-2`)?.value || "").trim();
+    const valCor = document.getElementById(`${prefixo}-suporta-colorido`)?.value;
+
+    if (tipo === "Servidores") {
+      if (val1) extras.sistema_operacional = val1;
+      if (val2) extras.funcao = val2;
+    } else if (tipo === "Roteadores/Switches") {
+      const portas = parseInt(val1, 10);
+      if (!isNaN(portas)) extras.qtd_portas = portas;
+      if (val2) extras.camada = val2;
+    } else if (tipo === "Computadores") {
+      if (val1) extras.sistema_operacional = val1;
+      if (val2) extras.departamento = val2;
+    } else if (tipo === "Impressoras") {
+      if (val1) extras.tipo_impressao = val1;
+      if (valCor !== undefined) extras.suporta_colorido = valCor === "true";
+    }
+    return extras;
   }
 
   async salvarNovoAtivo() {
@@ -389,20 +473,14 @@ class InventarioApp {
     const localizacao = document.getElementById("cad-localizacao").value.trim();
     const tipo = document.getElementById("cad-tipo").value;
 
-    const payload = { id_ativo, hostname, responsavel, localizacao, tipo };
-
-    if (tipo === "Servidores") {
-      payload.sistema_operacional = document.getElementById("cad-input-dinamico-1").value.trim();
-      payload.funcao = document.getElementById("cad-input-dinamico-2").value.trim();
-    } else if (tipo === "Roteadores/Switches") {
-      payload.qtd_portas = parseInt(document.getElementById("cad-input-dinamico-1").value, 10) || 24;
-      payload.camada = document.getElementById("cad-input-dinamico-2").value.trim();
-    } else if (tipo === "Computadores") {
-      payload.sistema_operacional = document.getElementById("cad-input-dinamico-1").value.trim();
-      payload.departamento = document.getElementById("cad-input-dinamico-2").value.trim();
-    } else if (tipo === "Impressoras") {
-      payload.tipo_impressao = document.getElementById("cad-input-dinamico-1").value.trim();
-    }
+    const payload = {
+      id_ativo,
+      hostname,
+      responsavel,
+      localizacao,
+      tipo,
+      ...this._coletarCamposDinamicos("cad", tipo),
+    };
 
     try {
       const res = await this.apiFetch("/api/ativos", {
@@ -415,6 +493,7 @@ class InventarioApp {
       if (res.ok && data.sucesso) {
         this.mostrarToast(`Equipamento ${hostname} cadastrado com sucesso!`, "success");
         document.getElementById("form-cadastrar").reset();
+        this.atualizarCamposDinamicos("cad");
         await this.carregarDados();
         this.mudarAba("dashboard");
       } else {
@@ -475,7 +554,26 @@ class InventarioApp {
     document.getElementById("edit-hostname").value = ativo.hostname || "";
     document.getElementById("edit-responsavel").value = ativo.responsavel || "";
     document.getElementById("edit-localizacao").value = ativo.localizacao || "";
-    document.getElementById("edit-tipo").value = ativo.tipo || "Servidores";
+    const tipo = ativo.tipo || "Servidores";
+    document.getElementById("edit-tipo").value = tipo;
+    this.atualizarCamposDinamicos("edit");
+
+    const editIn1 = document.getElementById("edit-input-dinamico-1");
+    const editIn2 = document.getElementById("edit-input-dinamico-2");
+    const editCor = document.getElementById("edit-suporta-colorido");
+    if (tipo === "Servidores") {
+      if (editIn1) editIn1.value = ativo.sistema_operacional || "";
+      if (editIn2) editIn2.value = ativo.funcao || "";
+    } else if (tipo === "Roteadores/Switches") {
+      if (editIn1) editIn1.value = ativo.qtd_portas != null ? String(ativo.qtd_portas) : "24";
+      if (editIn2) editIn2.value = ativo.camada || "";
+    } else if (tipo === "Computadores") {
+      if (editIn1) editIn1.value = ativo.sistema_operacional || "";
+      if (editIn2) editIn2.value = ativo.departamento || "";
+    } else if (tipo === "Impressoras") {
+      if (editIn1) editIn1.value = ativo.tipo_impressao || "";
+      if (editCor) editCor.value = ativo.suporta_colorido === false ? "false" : "true";
+    }
 
     this.renderizarChipsCves(ativo);
     this.renderizarChipsDependencias(ativo);
@@ -641,12 +739,19 @@ class InventarioApp {
     const responsavel = document.getElementById("edit-responsavel").value.trim();
     const localizacao = document.getElementById("edit-localizacao").value.trim();
     const tipo = document.getElementById("edit-tipo").value;
+    const payload = {
+      hostname,
+      responsavel,
+      localizacao,
+      tipo,
+      ...this._coletarCamposDinamicos("edit", tipo),
+    };
 
     try {
       const res = await this.apiFetch(`/api/ativos/${encodeURIComponent(id_ativo)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ hostname, responsavel, localizacao, tipo }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
 
@@ -705,12 +810,16 @@ class InventarioApp {
 
       this.cveAtualConsultada = data;
       document.getElementById("cve-res-id").textContent = data.id;
-      document.getElementById("cve-res-cvss").textContent = `CVSS: ${data.cvss || "N/A"}`;
+      const versaoTag = data.cvss_versao ? ` (v${data.cvss_versao})` : "";
+      document.getElementById("cve-res-cvss").textContent = `CVSS: ${data.cvss ?? "N/A"}${versaoTag}`;
       document.getElementById("cve-res-descricao").textContent = data.descricao || data.descricao_en || "Sem descrição.";
 
       const badgeSev = document.getElementById("cve-res-severidade");
       const cvssNum = parseFloat(data.cvss);
-      if (cvssNum >= 9.0) {
+      if (isNaN(cvssNum)) {
+        badgeSev.textContent = "NÃO AVALIADO";
+        badgeSev.className = "badge badge-desconhecido";
+      } else if (cvssNum >= 9.0) {
         badgeSev.textContent = "CRÍTICO";
         badgeSev.className = "badge badge-critico";
       } else if (cvssNum >= 7.0) {
@@ -724,10 +833,12 @@ class InventarioApp {
         badgeSev.className = "badge badge-baixo";
       }
 
-      document.getElementById("cve-res-mitigacao").textContent =
-        cvssNum >= 7.0
+      const mitigacaoPadrao = isNaN(cvssNum)
+        ? "💡 Recomendação: Consultar a documentação do fornecedor do software para avaliar impacto."
+        : cvssNum >= 7.0
           ? "💡 Recomendação: Aplicar atualização corretiva com prioridade e isolar o host se exposto à Internet."
           : "💡 Recomendação: Agendar mitigação na próxima janela regular de manutenção.";
+      document.getElementById("cve-res-mitigacao").textContent = data.recomendacao || mitigacaoPadrao;
 
       card.style.display = "block";
     } catch (e) {
@@ -870,6 +981,72 @@ class InventarioApp {
     }
   }
 
+  async carregarAuditoria() {
+    const tbody = document.getElementById("tbody-auditoria");
+    if (!tbody) return;
+    const limite = document.getElementById("sel-limite-auditoria")?.value || "50";
+
+    try {
+      const res = await this.apiFetch(`/api/auditoria?limite=${encodeURIComponent(limite)}`);
+      const data = await res.json();
+      if (!res.ok) {
+        this.mostrarToast(data.mensagem || "Sem permissão para visualizar auditoria.", "error");
+        return;
+      }
+
+      tbody.textContent = "";
+      const eventos = data.eventos || [];
+      if (eventos.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 6;
+        td.style.textAlign = "center";
+        td.className = "text-muted";
+        td.textContent = "Nenhum evento de auditoria registrado ainda.";
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+      }
+
+      eventos.forEach((ev) => {
+        const tr = document.createElement("tr");
+
+        const tdTs = document.createElement("td");
+        tdTs.textContent = String(ev.timestamp || "").replace("T", " ").slice(0, 19);
+        tr.appendChild(tdTs);
+
+        const tdAcao = document.createElement("td");
+        const strongAcao = document.createElement("strong");
+        strongAcao.textContent = ev.acao || "";
+        tdAcao.appendChild(strongAcao);
+        tr.appendChild(tdAcao);
+
+        const tdUser = document.createElement("td");
+        tdUser.textContent = ev.usuario || "anonimo";
+        tr.appendChild(tdUser);
+
+        const tdIp = document.createElement("td");
+        tdIp.textContent = ev.ip || "unknown";
+        tr.appendChild(tdIp);
+
+        const tdRec = document.createElement("td");
+        tdRec.textContent = ev.recurso || "-";
+        tr.appendChild(tdRec);
+
+        const tdStatus = document.createElement("td");
+        const badge = document.createElement("span");
+        badge.className = `badge ${ev.sucesso ? "badge-success" : "badge-critico"}`;
+        badge.textContent = ev.sucesso ? "OK" : "BLOQUEADO";
+        tdStatus.appendChild(badge);
+        tr.appendChild(tdStatus);
+
+        tbody.appendChild(tr);
+      });
+    } catch (e) {
+      this.mostrarToast("Erro ao carregar eventos de auditoria.", "error");
+    }
+  }
+
   abrirModalSenha() {
     document.getElementById("form-alterar-senha").reset();
     document.getElementById("modal-senha").style.display = "flex";
@@ -914,7 +1091,13 @@ class InventarioApp {
 
   abrirModalMatrizes() {
     if (!this.dadosRisco || !this.dadosRisco.sucesso) {
-      this.mostrarToast("Nenhum dado matemático disponível no momento.", "info");
+      const falhaComEquipamentos = this.dadosRisco && (this.dadosRisco.equipamentos_ids || []).length > 0;
+      this.mostrarToast(
+        falhaComEquipamentos && this.dadosRisco.mensagem
+          ? this.dadosRisco.mensagem
+          : "Nenhum dado matemático disponível no momento.",
+        falhaComEquipamentos ? "error" : "info"
+      );
       return;
     }
 
