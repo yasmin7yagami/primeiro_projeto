@@ -16,6 +16,9 @@ services:
       - PYTHONUNBUFFERED=1
       - PORT=8000
       - DATA_DIR=/app/data
+      # Senha inicial do 'admin' (só vale quando data/usuarios.json ainda não existe no volume).
+      # Defina no shell ou em um arquivo .env (não versionado). Vazio = senha aleatória impressa no log.
+      - ADMIN_INITIAL_PASSWORD=${ADMIN_INITIAL_PASSWORD:-}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
       interval: 30s
